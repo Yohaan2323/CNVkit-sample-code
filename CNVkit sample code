@@ -1,0 +1,80 @@
+Bam file being used is: SRR3439009_aligned_markdup.bam
+Fasta is : sub_hg38.fa (This is subsetted to the chromosomes 19, 20, 21, 22, X, and Y)
+Gtf file: gencode.v49.basic.annotation.gtf.gz
+
+#Subset  GTF for  chromosomes 19, 20, 21, 22, X, and Y
+zcat gencode.v49.basic.annotation.gtf.gz | \
+grep -E '^#|chr19|chr20|chr21|chr22|chrX|chrY' > subset_chr19_22_X_Y.gtf
+
+# Extract exon features only
+#CNVkit typically uses exons for WES or targeted regions.
+awk '$3 == "exon"' subset_chr19_22_X_Y.gtf > subset_exons.gtf
+
+#Convert GTF → BED (adjusting coordinates)
+Convert to BED format and correct coordinates (GTF = 1-based, BED = 0-based):
+awk 'BEGIN{OFS="\t"} !/^#/ {print $1, $4-1, $5, $10}' subset_exons.gtf | sed 's/"//g' > exons_raw.bed
+
+# Sort and merge overlapping exons
+#CNVkit benefits from merged exons per gene:
+bedtools sort -i exons_raw.bed > exons_sorted.bed
+bedtools merge -i exons_sorted.bed > targets_merged.bed
+
+#Final file for CNVkit
+Rename:
+mv targets_merged.bed targets_chr19_22_X_Y.bed
+
+#installing CNVkit
+#prerequsites
+sudo apt update
+sudo apt install python3 python3-pip python3-dev libatlas-base-dev
+#installation
+cd ~
+git clone https://github.com/etal/cnvkit.git
+cd cnvkit/
+pip install -e .
+
+#Build a reference first (for single-sample analysis)
+#If you don’t have a normal BAM, you can manually create a flat reference using just your FASTA and targets.
+#This creates a simple “flat” baseline reference file.
+cnvkit.py reference \
+    --fasta sub_hg38.fa \
+    --targets targets_chr19_22_X_Y.bed \
+    -o cnv_reference.cnn
+
+#before final step install this in R studio (required for CNVkit to call variants)
+install.packages("BiocManager")
+BiocManager::install("DNAcopy")
+
+#Run cnv
+cnvkit.py batch SRR3439009_aligned_markdup.bam \
+    --reference cnv_reference.cnn \
+    --output-dir cnvkit_results/ \
+    --method hybrid
+
+#visualizing
+cnvkit.py diagram cnvkit_results/SRR3439009_aligned_markdup.cnr \
+    -s cnvkit_results/SRR3439009_aligned_markdup.cns \
+    -o cnvkit_results/SRR3439009_diagram.pdf
+
+#IGV doesn’t accept .call.cns format, it needs to be converted to .seg
+# Convert CNVkit output to IGV-compatible format
+cnvkit.py export seg cnvkit_results/SRR3439009_aligned_markdup.call.cns -o SRR3439009.seg
+cnvkit.py export bed cnvkit_results/SRR3439009_aligned_markdup.cnr -o SRR3439009.bedgraph
+
+#my bedgraph has an additional columns, so heres a fix to remove it
+awk '{print $1, $2, $3, $5}' OFS="\t" cnvkit_results/SRR3439009.bedgraph > cnvkit_results/SRR3439009_fixed.bedgraph
+
+#Basic genome-wide scatter plot
+cnvkit.py scatter cnvkit_results/SRR3439009_aligned_markdup.cnr \
+    -s cnvkit_results/SRR3439009_aligned_markdup.cns \
+    -o cnvkit_results/SRR3439009_scatter.pdf
+
+#To focus on one chromosome
+You can zoom in on a single chromosome with:
+cnvkit.py scatter cnvkit_results/SRR3439009_aligned_markdup.cnr \
+    -s cnvkit_results/SRR3439009_aligned_markdup.cns \
+    -c chr19 \
+    -o cnvkit_results/SRR3439009_chr19_scatter.pdf
+
+
+
